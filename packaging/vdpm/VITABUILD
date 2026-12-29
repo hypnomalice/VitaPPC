@@ -1,0 +1,22 @@
+pkgname=vitappc
+pkgver=1.0.0
+pkgrel=1
+url="https://github.com/hypnomalice/VitaPPC"
+source=("https://github.com/hypnomalice/VitaPPC/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "VitaPPC-${pkgver}"
+    cmake -S . -B build \
+        -DCMAKE_TOOLCHAIN_FILE="${VITASDK}/share/vita.toolchain.cmake" \
+        -DCMAKE_INSTALL_PREFIX="${VITASDK}/arm-vita-eabi" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DVITAPPC_BUILD_TESTS=OFF \
+        -DVITAPPC_BUILD_EXAMPLES=OFF
+    cmake --build build -j"$(nproc)"
+}
+
+package() {
+    cd "VitaPPC-${pkgver}"
+    DESTDIR="${pkgdir}" cmake --install build
+}

@@ -1,0 +1,7 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/VitaPPCTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VitaPPC_Hardening.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VitaPPC_PGO.cmake")
+
+check_required_components(VitaPPC)

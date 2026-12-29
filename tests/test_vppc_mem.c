@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: MIT */
+#include "vitappc/vitappc_mem.h"
+#include "vitappc/vitappc_sched.h"
+#include "vppc_test.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint32_t dummy_vm_translate(uint32_t ea, int is_write, void *user) {
+    int *hits = (int *)user;
+    (*hits)++;
+    (void)is_write;
+    /* Map 0x7000xxxx -> physical 0x0010xxxx inside MEM1 */
+    return 0x00100000u | (ea & 0xFFFFu);
+}
+
+int main(void) {
+    /* 1. Scalar big-endian round-trips */
+    uint8_t buf[16] = {0};
+    vppc_be16_store(buf, 0x1234u);
+    VPPC_CHECK(buf[0] == 0x12u && buf[1] == 0x34u);
+    VPPC_CHECK(vppc_be16_load(buf) == 0x1234u);
+
+    vppc_be32_store(buf, 0xDEADBEEFu);
+    VPPC_CHECK(buf[0] == 0xDEu && buf[1] == 0xADu && buf[2] == 0xBEu && buf[3] == 0xEFu);
+    VPPC_CHECK(vppc_be32_load(buf) == 0xDEADBEEFu);
+
+    vppc_be64_store(buf, 0x0123456789ABCDEFULL);
+    VPPC_CHECK(buf[0] == 0x01u && buf[7] == 0xEFu);
+    VPPC_CHECK(vppc_be64_load(buf) == 0x0123456789ABCDEFULL);
+
+    vppc_bef32_store(buf, -12.5f);
+    VPPC_CHECK(vppc_bef32_load(buf) == -12.5f);
+    vppc_bef64_store(buf, 3.141592653589793);
+    VPPC_CHECK(fabs(vppc_bef64_load(buf) - 3.141592653589793) < 1e-15);
+
+    /* 2. Bulk byte-swap with non-multiple-of-SIMD tail lengths */
+    uint16_t s16[19], d16[19];
+    for (int i = 0; i < 19; ++i) s16[i] = (uint16_t)(0x1000u + i * 0x0103u);
+    vppc_bswap16_buf(d16, s16, 19);
+    for (int i = 0; i < 19; ++i) VPPC_CHECK(d16[i] == vppc_bswap16(s16[i]));
+
+    uint32_t s32[11], d32[11];
+    for (int i = 0; i < 11; ++i) s32[i] = 0x11223344u + (uint32_t)i * 0x01020304u;
+    vppc_bswap32_buf(d32, s32, 11);
+    for (int i = 0; i < 11; ++i) VPPC_CHECK(d32[i] == vppc_bswap32(s32[i]));
+
+    uint64_t s64[5], d64[5];
+    for (int i = 0; i < 5; ++i) s64[i] = 0x0102030405060708ULL ^ ((uint64_t)i << 40);
+    vppc_bswap64_buf(d64, s64, 5);
+    for (int i = 0; i < 5; ++i) VPPC_CHECK(d64[i] == vppc_bswap64(s64[i]));
+
+    /* 3. Compact 32-bit MEM1 + MEM2 + LC + SW-TLB mapping */
+    int vm_hits = 0;
+    VppcMemConfig cfg = {0};
+    cfg.mem1_size = 2u * 1024u * 1024u; /* 2 MiB for quick test */
+    cfg.mem2_size = 1u * 1024u * 1024u;
+    cfg.lc_size   = 16u * 1024u;
+    cfg.vm_lo     = 0x70000000u;
+    cfg.vm_hi     = 0x70010000u;
+    cfg.vm_fn     = dummy_vm_translate;
+    cfg.vm_user   = &vm_hits;
+
+    VppcMemMap map;
+    VPPC_CHECK(vppc_mem_init(&map, &cfg) == VPPC_OK);
+
+    /* Cached 0x80001234 and uncached 0xC0001234 alias the same MEM1 byte */
+    uint8_t *p_cached   = vppc_mem_ptr(&map, 0x80001234u, 1);
+    uint8_t *p_uncached = vppc_mem_ptr(&map, 0xC0001234u, 0);
+    VPPC_CHECK(p_cached == p_uncached);
+    VPPC_CHECK(p_cached == vppc_mem_fast_ptr(&map, 0x80001234u));
+    vppc_be32_store(p_cached, 0xCAFEBABEu);
+    VPPC_CHECK(vppc_be32_load(p_uncached) == 0xCAFEBABEu);
+
+    /* Locked cache 0xE0000000 */
+    uint8_t *p_lc = vppc_mem_ptr(&map, 0xE0000100u, 1);
+    VPPC_CHECK(p_lc == map.lc + 0x100u);
+
+    /* MEM2 0x90000000 */
+    uint8_t *p_m2 = vppc_mem_ptr(&map, 0x90000200u, 1);
+    VPPC_CHECK(p_m2 == map.mem2 + 0x200u);
+
+    /* SW-TLB window */
+    uint8_t *p_vm = vppc_mem_ptr(&map, 0x70000040u, 1);
+    VPPC_CHECK(vm_hits == 1);
+    VPPC_CHECK(p_vm == map.mem1 + 0x00100040u);
+
+    /* Fast memcpy check */
+    uint8_t src_blk[64], dst_blk[64];
+    for (int i = 0; i < 64; ++i) src_blk[i] = (uint8_t)(i * 3 + 1);
+    vppc_memcpy_fast(dst_blk, src_blk, sizeof(src_blk));
+    VPPC_CHECK(memcmp(src_blk, dst_blk, sizeof(src_blk)) == 0);
+
+    /* Timebase & scheduler sanity */
+    VPPC_CHECK(vppc_core_affinity_mask(VPPC_CORE_RENDER) == 0x10000u);
+    VPPC_CHECK(vppc_core_affinity_mask(VPPC_CORE_CPU)    == 0x20000u);
+    VPPC_CHECK(vppc_core_affinity_mask(VPPC_CORE_ASYNC)  == 0x40000u);
+    VPPC_CHECK(vppc_timebase_ticks(VPPC_TB_FREQ_GC) > 0ull);
+
+    vppc_mem_shutdown(&map);
+    printf("[PASS] test_vppc_mem\n");
+    return 0;
+}

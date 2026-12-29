@@ -1,0 +1,13 @@
+build/
+build-*/
+*.o
+*.a
+*.elf
+*.velf
+*.self
+*.vpk
+*.gcda
+*.gcno
+*.gcov
+.DS_Store
+__pycache__/
