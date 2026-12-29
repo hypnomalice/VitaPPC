@@ -54,7 +54,9 @@ uint64_t vppc_time_us(void) {
     LARGE_INTEGER now;
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
-    return (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)freq.QuadPart);
+    uint64_t q = (uint64_t)now.QuadPart;
+    uint64_t f = (uint64_t)freq.QuadPart;
+    return (f != 0ull) ? ((q / f) * 1000000ull + ((q % f) * 1000000ull) / f) : 0ull;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

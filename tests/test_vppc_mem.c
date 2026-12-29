@@ -76,9 +76,29 @@ int main(void) {
     uint8_t *p_lc = vppc_mem_ptr(&map, 0xE0000100u, 1);
     VPPC_CHECK(p_lc == map.lc + 0x100u);
 
-    /* MEM2 0x90000000 */
+    /* MEM2 0x90000000 in-range & out-of-range (must return NULL, never corrupt MEM1) */
     uint8_t *p_m2 = vppc_mem_ptr(&map, 0x90000200u, 1);
     VPPC_CHECK(p_m2 == map.mem2 + 0x200u);
+    VPPC_CHECK(vppc_mem_ptr(&map, 0x90200000u, 1) == NULL);
+
+    /* Non-power-of-two 3 MiB MEM1 (mirrors 24 MiB GC layout without wasting 1 MiB) */
+    VppcMemConfig np2_cfg = {0};
+    np2_cfg.mem1_size = 3u * 1024u * 1024u;
+    VppcMemMap np2_map;
+    VPPC_CHECK(vppc_mem_init(&np2_map, &np2_cfg) == VPPC_OK);
+    VPPC_CHECK(vppc_mem_ptr(&np2_map, 0x80001234u, 0) == vppc_mem_ptr(&np2_map, 0xC0001234u, 0));
+    VPPC_CHECK(vppc_mem_ptr(&np2_map, 0x80300000u, 0) == NULL);
+    vppc_mem_shutdown(&np2_map);
+
+    /* Explicit 0xFFFFFFFF mask must not wrap 32-bit allocation size */
+    VppcMemConfig flat_cfg = {0};
+    flat_cfg.mem1_size = 64u * 1024u;
+    flat_cfg.mem1_mask = 0xFFFFFFFFu;
+    VppcMemMap flat_map;
+    VPPC_CHECK(vppc_mem_init(&flat_map, &flat_cfg) == VPPC_OK);
+    VPPC_CHECK(vppc_mem_ptr(&flat_map, 0x100u, 0) == flat_map.mem1 + 0x100u);
+    VPPC_CHECK(vppc_mem_ptr(&flat_map, 0x20000u, 0) == NULL);
+    vppc_mem_shutdown(&flat_map);
 
     /* SW-TLB window */
     uint8_t *p_vm = vppc_mem_ptr(&map, 0x70000040u, 1);

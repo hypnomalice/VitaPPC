@@ -129,6 +129,16 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/VitaPPCConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/VitaPPC
 )
+if(VITA)
+    set(VITAPPC_PC_LIBS " -lSceKernelThreadMgr_stub -lSceSysmem_stub -lSceIofilemgr_stub -lScePower_stub -lSceKernelDmacMgr_stub -lm")
+    set(VITAPPC_PC_CFLAGS " -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard")
+elseif(UNIX)
+    set(VITAPPC_PC_LIBS " -lm -lpthread")
+    set(VITAPPC_PC_CFLAGS "")
+else()
+    set(VITAPPC_PC_LIBS "")
+    set(VITAPPC_PC_CFLAGS "")
+endif()
 configure_file(
     cmake/vitappc.pc.in
     "${CMAKE_CURRENT_BINARY_DIR}/vitappc.pc"

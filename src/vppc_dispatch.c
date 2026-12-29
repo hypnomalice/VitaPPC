@@ -9,7 +9,13 @@ VppcResult vppc_dispatch_init(VppcDispatchTable *tbl, uint32_t base_addr, uint32
     }
     memset(tbl, 0, sizeof(*tbl));
     uint32_t page_bytes = 1u << VPPC_DISPATCH_PAGE_SHIFT;
+    if (size_bytes > UINT32_MAX - (page_bytes - 1u)) {
+        return VPPC_ERR_RANGE;
+    }
     uint32_t aligned_size = (size_bytes + (page_bytes - 1u)) & ~(page_bytes - 1u);
+    if ((uint64_t)base_addr + (uint64_t)aligned_size > 0x100000000ULL) {
+        return VPPC_ERR_RANGE;
+    }
     uint32_t l1_pages = aligned_size >> VPPC_DISPATCH_PAGE_SHIFT;
 
     tbl->l1 = (VppcGuestFn **)calloc(l1_pages, sizeof(VppcGuestFn *));
@@ -67,25 +73,28 @@ VppcResult vppc_dispatch_register_batch(VppcDispatchTable *tbl, const VppcDispat
 
 void vppc_dispatch_clear_range(VppcDispatchTable *tbl, uint32_t start_addr, uint32_t size_bytes) {
     if (!tbl || !tbl->l1 || size_bytes == 0u) return;
-    uint32_t end_addr = start_addr + size_bytes;
-    uint32_t win_start = tbl->base_addr;
-    uint32_t win_end = tbl->base_addr + tbl->size_bytes;
+    uint64_t s_addr = (uint64_t)start_addr;
+    uint64_t e_addr = s_addr + (uint64_t)size_bytes;
+    uint64_t win_start = (uint64_t)tbl->base_addr;
+    uint64_t win_end = win_start + (uint64_t)tbl->size_bytes;
 
-    if (end_addr <= win_start || start_addr >= win_end) return;
-    if (start_addr < win_start) start_addr = win_start;
-    if (end_addr > win_end) end_addr = win_end;
+    if (e_addr <= win_start || s_addr >= win_end) return;
+    if (s_addr < win_start) s_addr = win_start;
+    if (e_addr > win_end) e_addr = win_end;
 
-    uint32_t cur = (start_addr - win_start) & ~3u;
-    uint32_t end = end_addr - win_start;
+    /* Round unaligned start_addr up to the next 4-byte slot so we never clobber a preceding slot. */
+    uint64_t cur = ((s_addr - win_start) + 3ull) & ~3ull;
+    uint64_t end = e_addr - win_start;
+    if (cur >= end) return;
 
     while (cur < end) {
-        uint32_t page = cur >> VPPC_DISPATCH_PAGE_SHIFT;
-        uint32_t page_end = (page + 1u) << VPPC_DISPATCH_PAGE_SHIFT;
-        uint32_t seg_end = (end < page_end) ? end : page_end;
+        uint32_t page = (uint32_t)(cur >> VPPC_DISPATCH_PAGE_SHIFT);
+        uint64_t page_end = ((uint64_t)page + 1ull) << VPPC_DISPATCH_PAGE_SHIFT;
+        uint64_t seg_end = (end < page_end) ? end : page_end;
         VppcGuestFn *l2 = tbl->l1[page];
         if (l2) {
-            uint32_t s0 = (cur >> 2) & VPPC_DISPATCH_PAGE_MASK;
-            uint32_t s1 = ((seg_end - 1u) >> 2) & VPPC_DISPATCH_PAGE_MASK;
+            uint32_t s0 = (uint32_t)((cur >> 2) & VPPC_DISPATCH_PAGE_MASK);
+            uint32_t s1 = (uint32_t)(((seg_end - 1ull) >> 2) & VPPC_DISPATCH_PAGE_MASK);
             for (uint32_t s = s0; s <= s1; ++s) {
                 if (l2[s]) {
                     l2[s] = NULL;

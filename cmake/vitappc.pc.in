@@ -6,5 +6,5 @@ includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 Name: VitaPPC
 Description: Clean-room PowerPC to PS Vita ARMv7/NEON static recompilation runtime & toolchain kit
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -lVitaPPC -lSceKernelThreadMgr_stub -lSceSysmem_stub -lSceIofilemgr_stub -lScePower_stub -lSceKernelDmacMgr_stub -lm
-Cflags: -I${includedir} -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+Libs: -L${libdir} -lVitaPPC@VITAPPC_PC_LIBS@
+Cflags: -I${includedir}@VITAPPC_PC_CFLAGS@

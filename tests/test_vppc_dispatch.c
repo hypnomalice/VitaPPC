@@ -52,6 +52,18 @@ int main(void) {
     VPPC_CHECK(tbl.registered_fns == 1u);
     VPPC_CHECK(tbl.active_pages == 1u);
 
+    /* Unaligned start_addr inside an instruction slot must not clobber that preceding slot */
+    vppc_dispatch_clear_range(&tbl, 0x80003101u, 3u);
+    VPPC_CHECK(vppc_dispatch_lookup(&tbl, 0x80003100u) == fn_hle);
+
+    /* 32-bit wrap in clear_range must not break range clipping */
+    vppc_dispatch_clear_range(&tbl, 0x80003104u, 0xFFFFFF00u);
+    VPPC_CHECK(vppc_dispatch_lookup(&tbl, 0x80003100u) == fn_hle);
+
+    /* Overflow guard in vppc_dispatch_init */
+    VppcDispatchTable bad_tbl;
+    VPPC_CHECK(vppc_dispatch_init(&bad_tbl, 0x80000000u, 0xFFFFF800u) == VPPC_ERR_RANGE);
+
     vppc_dispatch_shutdown(&tbl);
     printf("[PASS] test_vppc_dispatch\n");
     return 0;

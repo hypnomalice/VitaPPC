@@ -11,22 +11,55 @@ WARN_HEADROOM = 2 * 1024 * 1024        # Warn under 2 MiB headroom
 
 
 def check_elf(path: Path) -> int:
-    data = path.read_bytes()
-    if len(data) < 52 or data[:4] != b"\x7fELF":
-        print(f"[VitaPPC] ERROR: {path} is not a valid ELF file", file=sys.stderr)
-        return 2
-    if data[4] != 1 or data[5] != 1:
-        print(f"[VitaPPC] ERROR: {path} is not ELF32 little-endian", file=sys.stderr)
+    try:
+        file_size = path.stat().st_size
+    except OSError as exc:
+        print(f"[VitaPPC] ERROR: cannot stat {path}: {exc}", file=sys.stderr)
         return 2
 
-    e_phoff, = struct.unpack_from("<I", data, 28)
-    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 42)
+    if file_size < 52:
+        print(f"[VitaPPC] ERROR: {path} is not a valid ELF file", file=sys.stderr)
+        return 2
+
+    with path.open("rb") as f:
+        ehdr = f.read(52)
+        if len(ehdr) < 52 or ehdr[:4] != b"\x7fELF":
+            print(f"[VitaPPC] ERROR: {path} is not a valid ELF file", file=sys.stderr)
+            return 2
+        if ehdr[4] != 1 or ehdr[5] != 1:
+            print(f"[VitaPPC] ERROR: {path} is not ELF32 little-endian", file=sys.stderr)
+            return 2
+
+        e_phoff, = struct.unpack_from("<I", ehdr, 28)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", ehdr, 42)
+
+        phdr_bytes = e_phnum * e_phentsize
+        if e_phnum > 0:
+            if e_phentsize < 32:
+                print(
+                    f"[VitaPPC] ERROR: invalid e_phentsize={e_phentsize} in {path}",
+                    file=sys.stderr,
+                )
+                return 2
+            if e_phoff > file_size or phdr_bytes > file_size - e_phoff:
+                print(
+                    f"[VitaPPC] ERROR: PHDR table out of bounds (off={e_phoff}, size={phdr_bytes}, file={file_size})",
+                    file=sys.stderr,
+                )
+                return 2
+            f.seek(e_phoff)
+            phdrs = f.read(phdr_bytes)
+            if len(phdrs) != phdr_bytes:
+                print(f"[VitaPPC] ERROR: truncated PHDR table in {path}", file=sys.stderr)
+                return 2
+        else:
+            phdrs = b""
 
     max_seg = 0
     for idx in range(e_phnum):
-        off = e_phoff + idx * e_phentsize
+        off = idx * e_phentsize
         p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = struct.unpack_from(
-            "<IIIIIIII", data, off
+            "<IIIIIIII", phdrs, off
         )
         if p_type != 1:  # PT_LOAD
             continue

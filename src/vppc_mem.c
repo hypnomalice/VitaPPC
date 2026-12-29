@@ -66,7 +66,23 @@ VppcResult vppc_mem_init(VppcMemMap *map, const VppcMemConfig *cfg) {
     map->vita_lc_uid = -1;
 
     uint32_t m1_mask = cfg->mem1_mask ? cfg->mem1_mask : next_pow2_mask(cfg->mem1_size);
-    uint32_t alloc_m1 = (m1_mask + 1u > cfg->mem1_size) ? (m1_mask + 1u) : cfg->mem1_size;
+    /* Avoid wasting 8 MiB on 24 MiB GC/Wii MEM1 when mem1_mask == 0; allocate mem1_size + 8B
+     * guard slack (rounded up to 4 KiB). When caller provides an explicit mirror mask (other
+     * than 0xFFFFFFFF), expand to mask+1 safely without 32-bit wrap. */
+    uint32_t alloc_m1 = cfg->mem1_size;
+    if (cfg->mem1_mask != 0u && cfg->mem1_mask != 0xFFFFFFFFu) {
+        uint64_t mask_span = (uint64_t)cfg->mem1_mask + 1ull;
+        if (mask_span > (uint64_t)alloc_m1) {
+            if (mask_span > (uint64_t)(UINT32_MAX - 0x1008u)) {
+                return VPPC_ERR_INVALID_ARG;
+            }
+            alloc_m1 = (uint32_t)mask_span;
+        }
+    }
+    if (alloc_m1 > UINT32_MAX - 0x1008u) {
+        return VPPC_ERR_INVALID_ARG;
+    }
+    alloc_m1 = align_up_4k(alloc_m1 + 8u);
 
     map->mem1 = (uint8_t *)alloc_region("VitaPPC_MEM1", alloc_m1, &map->vita_mem1_uid);
     if (!map->mem1) {
@@ -76,7 +92,12 @@ VppcResult vppc_mem_init(VppcMemMap *map, const VppcMemConfig *cfg) {
     map->mem1_mask = m1_mask;
 
     if (cfg->mem2_size > 0u) {
-        map->mem2 = (uint8_t *)alloc_region("VitaPPC_MEM2", cfg->mem2_size, &map->vita_mem2_uid);
+        if (cfg->mem2_size > UINT32_MAX - 0x1008u) {
+            vppc_mem_shutdown(map);
+            return VPPC_ERR_INVALID_ARG;
+        }
+        uint32_t alloc_m2 = align_up_4k(cfg->mem2_size + 8u);
+        map->mem2 = (uint8_t *)alloc_region("VitaPPC_MEM2", alloc_m2, &map->vita_mem2_uid);
         if (!map->mem2) {
             vppc_mem_shutdown(map);
             return VPPC_ERR_NO_MEM;
@@ -86,7 +107,11 @@ VppcResult vppc_mem_init(VppcMemMap *map, const VppcMemConfig *cfg) {
 
     if (cfg->lc_size > 0u) {
         uint32_t lc_mask = next_pow2_mask(cfg->lc_size);
-        uint32_t alloc_lc = lc_mask + 1u;
+        if (lc_mask == 0xFFFFFFFFu || lc_mask > UINT32_MAX - 0x1008u) {
+            vppc_mem_shutdown(map);
+            return VPPC_ERR_INVALID_ARG;
+        }
+        uint32_t alloc_lc = align_up_4k((lc_mask + 1u) + 8u);
         map->lc = (uint8_t *)alloc_region("VitaPPC_LC", alloc_lc, &map->vita_lc_uid);
         if (!map->lc) {
             vppc_mem_shutdown(map);
@@ -163,8 +188,8 @@ void *vppc_memcpy_fast(void *dst, const void *src, size_t bytes) {
 #if VPPC_VITA
     uintptr_t d = (uintptr_t)dst;
     uintptr_t s = (uintptr_t)src;
-    int non_overlap = (d >= s + bytes) || (s >= d + bytes);
-    if (bytes >= 16384u && non_overlap && ((d | s) & 3u) == 0u) {
+    uintptr_t diff = (d > s) ? (d - s) : (s - d);
+    if (bytes >= 16384u && diff >= bytes && ((d | s) & 3u) == 0u) {
         if (sceDmacMemcpy(dst, src, bytes) == 0) {
             return dst;
         }

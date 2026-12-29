@@ -136,7 +136,8 @@ void vppc_mem_shutdown(VppcMemMap *map);
 VPPC_INLINE uint8_t *vppc_mem_ptr(const VppcMemMap *VPPC_RESTRICT m, uint32_t ea, int is_write) {
     if (VPPC_UNLIKELY(m->vm_fn != NULL && ea >= m->vm_lo && ea < m->vm_hi)) {
         uint32_t pa = m->vm_fn(ea, is_write, m->vm_user);
-        return m->mem1 + (pa & m->mem1_mask);
+        uint32_t off_vm = pa & m->mem1_mask;
+        return VPPC_LIKELY(off_vm < m->mem1_size) ? (m->mem1 + off_vm) : NULL;
     }
     if (VPPC_UNLIKELY(m->lc != NULL && (ea & 0xFFFC0000u) == 0xE0000000u)) {
         return m->lc + (ea & m->lc_mask);
@@ -146,8 +147,13 @@ VPPC_INLINE uint8_t *vppc_mem_ptr(const VppcMemMap *VPPC_RESTRICT m, uint32_t ea
         if (VPPC_LIKELY(off2 < m->mem2_size)) {
             return m->mem2 + off2;
         }
+        return NULL;
     }
-    return m->mem1 + (ea & m->mem1_mask);
+    uint32_t off1 = ea & m->mem1_mask;
+    if (VPPC_UNLIKELY(off1 >= m->mem1_size)) {
+        return NULL;
+    }
+    return m->mem1 + off1;
 }
 
 /* Zero-branch fast path for guaranteed MEM1 / stack accesses (0x80000000..0x817FFFFF). */

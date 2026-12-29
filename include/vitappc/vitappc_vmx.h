@@ -14,6 +14,7 @@
 
 #include "vitappc_types.h"
 #include "vitappc_mem.h"
+#include <math.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,12 +124,28 @@ VPPC_INLINE vppc_vf32_t vppc_vmx_nmsubfp(vppc_vf32_t a, vppc_vf32_t b, vppc_vf32
 #endif
 }
 
+#if !VPPC_ARM_NEON
+VPPC_INLINE float vppc_vmx_scalar_maxf(float a, float b) {
+    if (isnan(a) || isnan(b)) return a + b;
+    if (a == b) return signbit(a) ? b : a;
+    return (a > b) ? a : b;
+}
+
+VPPC_INLINE float vppc_vmx_scalar_minf(float a, float b) {
+    if (isnan(a) || isnan(b)) return a + b;
+    if (a == b) return signbit(a) ? a : b;
+    return (a < b) ? a : b;
+}
+#endif
+
 VPPC_INLINE vppc_vf32_t vppc_vmx_maxfp(vppc_vf32_t a, vppc_vf32_t b) {
 #if VPPC_ARM_NEON
     return vmaxq_f32(a, b);
 #else
-    return vppc_vmx_make_f32(a.v[0]>b.v[0]?a.v[0]:b.v[0], a.v[1]>b.v[1]?a.v[1]:b.v[1],
-                             a.v[2]>b.v[2]?a.v[2]:b.v[2], a.v[3]>b.v[3]?a.v[3]:b.v[3]);
+    return vppc_vmx_make_f32(vppc_vmx_scalar_maxf(a.v[0], b.v[0]),
+                             vppc_vmx_scalar_maxf(a.v[1], b.v[1]),
+                             vppc_vmx_scalar_maxf(a.v[2], b.v[2]),
+                             vppc_vmx_scalar_maxf(a.v[3], b.v[3]));
 #endif
 }
 
@@ -136,8 +153,10 @@ VPPC_INLINE vppc_vf32_t vppc_vmx_minfp(vppc_vf32_t a, vppc_vf32_t b) {
 #if VPPC_ARM_NEON
     return vminq_f32(a, b);
 #else
-    return vppc_vmx_make_f32(a.v[0]<b.v[0]?a.v[0]:b.v[0], a.v[1]<b.v[1]?a.v[1]:b.v[1],
-                             a.v[2]<b.v[2]?a.v[2]:b.v[2], a.v[3]<b.v[3]?a.v[3]:b.v[3]);
+    return vppc_vmx_make_f32(vppc_vmx_scalar_minf(a.v[0], b.v[0]),
+                             vppc_vmx_scalar_minf(a.v[1], b.v[1]),
+                             vppc_vmx_scalar_minf(a.v[2], b.v[2]),
+                             vppc_vmx_scalar_minf(a.v[3], b.v[3]));
 #endif
 }
 
@@ -156,9 +175,12 @@ VPPC_INLINE vppc_vf32_t vppc_vmx_dot4fp(vppc_vf32_t a, vppc_vf32_t b) {
 
 VPPC_INLINE vppc_vf32_t vppc_vmx_dot3fp(vppc_vf32_t a, vppc_vf32_t b) {
 #if VPPC_ARM_NEON
+    static const uint32_t k_mask3[4] = { ~0u, ~0u, ~0u, 0u };
     float32x4_t p = vmulq_f32(a, b);
-    float d = vgetq_lane_f32(p, 0) + vgetq_lane_f32(p, 1) + vgetq_lane_f32(p, 2);
-    return vdupq_n_f32(d);
+    p = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(p), vld1q_u32(k_mask3)));
+    float32x2_t sum = vadd_f32(vget_low_f32(p), vget_high_f32(p));
+    sum = vpadd_f32(sum, sum);
+    return vcombine_f32(sum, sum);
 #else
     float d = a.v[0]*b.v[0] + a.v[1]*b.v[1] + a.v[2]*b.v[2];
     return vppc_vmx_splat_f32(d);

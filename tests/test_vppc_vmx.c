@@ -34,14 +34,27 @@ int main(void) {
     extract_f4(vppc_vmx_nmsubfp(va, vb, vc), out);
     VPPC_CHECK(out[0] == 8.0f && out[1] == 14.0f && out[2] == 18.0f && out[3] == 20.0f);
 
-    /* 2. dot3fp and dot4fp */
+    /* 2. dot3fp and dot4fp (including NaN in lane 3 ignored by dot3fp) */
     extract_f4(vppc_vmx_dot3fp(va, vb), out);
     /* 1*2 + 2*3 + 3*4 = 20 */
+    for (int i = 0; i < 4; ++i) VPPC_CHECK(fabsf(out[i] - 20.0f) < 1e-5f);
+
+    vppc_vf32_t va_nan3 = vppc_vmx_make_f32(1.0f, 2.0f, 3.0f, NAN);
+    vppc_vf32_t vb_inf3 = vppc_vmx_make_f32(2.0f, 3.0f, 4.0f, INFINITY);
+    extract_f4(vppc_vmx_dot3fp(va_nan3, vb_inf3), out);
     for (int i = 0; i < 4; ++i) VPPC_CHECK(fabsf(out[i] - 20.0f) < 1e-5f);
 
     extract_f4(vppc_vmx_dot4fp(va, vb), out);
     /* 20 + 4*5 = 40 */
     for (int i = 0; i < 4; ++i) VPPC_CHECK(fabsf(out[i] - 40.0f) < 1e-5f);
+
+    /* 2b. maxfp / minfp NaN propagation matches NEON/AltiVec */
+    vppc_vf32_t vm_a = vppc_vmx_make_f32(NAN, 5.0f, -1.0f, 2.0f);
+    vppc_vf32_t vm_b = vppc_vmx_make_f32(3.0f, NAN, 4.0f, -2.0f);
+    extract_f4(vppc_vmx_maxfp(vm_a, vm_b), out);
+    VPPC_CHECK(isnan(out[0]) && isnan(out[1]) && out[2] == 4.0f && out[3] == 2.0f);
+    extract_f4(vppc_vmx_minfp(vm_a, vm_b), out);
+    VPPC_CHECK(isnan(out[0]) && isnan(out[1]) && out[2] == -1.0f && out[3] == -2.0f);
 
     /* 3. vcmpgtfp + vsel */
     vppc_vu32_t gt = vppc_vmx_cmpgtfp(vb, vppc_vmx_splat_f32(3.5f)); /* {0, 0, ~0, ~0} */

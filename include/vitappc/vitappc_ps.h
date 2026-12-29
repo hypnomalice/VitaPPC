@@ -256,11 +256,12 @@ VPPC_INLINE vppc_ps_t vppc_ps_res(vppc_ps_t a) {
 #endif
 }
 
-/* ps_rsqrte: fast reciprocal sqrt estimate (1 NEON NR step). */
+/* ps_rsqrte: fast reciprocal sqrt estimate (1 NEON NR step).
+ * Uses vrsqrts(a, e * e) instead of vrsqrts(a * e, e) so 0.0f -> +Inf and +Inf -> +0.0f. */
 VPPC_INLINE vppc_ps_t vppc_ps_rsqrte(vppc_ps_t a) {
 #if VPPC_ARM_NEON
     float32x2_t e = vrsqrte_f32(a);
-    e = vmul_f32(vrsqrts_f32(vmul_f32(a, e), e), e);
+    e = vmul_f32(vrsqrts_f32(a, vmul_f32(e, e)), e);
     return e;
 #else
     return vppc_ps_make(1.0f / sqrtf(a.ps0), 1.0f / sqrtf(a.ps1));
@@ -309,31 +310,40 @@ VPPC_INLINE float vppc_gqr_dequant_elem(const uint8_t *p, uint32_t gqr_type, flo
     }
 }
 
+VPPC_INLINE size_t vppc_gqr_elem_size(uint32_t gqr_type) {
+    switch (gqr_type) {
+    case VPPC_GQR_U8:
+    case VPPC_GQR_S8:  return 1u;
+    case VPPC_GQR_U16:
+    case VPPC_GQR_S16: return 2u;
+    default:           return 4u;
+    }
+}
+
 VPPC_INLINE void vppc_gqr_quant_elem(uint8_t *p, float v, uint32_t gqr_type, float scale) {
     float s = v * scale;
+    if (isnan(s)) {
+        s = 0.0f;
+    }
     switch (gqr_type) {
     case VPPC_GQR_U8: {
-        int32_t i = (int32_t)s;
-        if (i < 0) i = 0; else if (i > 255) i = 255;
-        *p = (uint8_t)i;
+        if (s <= 0.0f) s = 0.0f; else if (s >= 255.0f) s = 255.0f;
+        *p = (uint8_t)(int32_t)s;
         break;
     }
     case VPPC_GQR_U16: {
-        int32_t i = (int32_t)s;
-        if (i < 0) i = 0; else if (i > 65535) i = 65535;
-        vppc_be16_store(p, (uint16_t)i);
+        if (s <= 0.0f) s = 0.0f; else if (s >= 65535.0f) s = 65535.0f;
+        vppc_be16_store(p, (uint16_t)(int32_t)s);
         break;
     }
     case VPPC_GQR_S8: {
-        int32_t i = (int32_t)s;
-        if (i < -128) i = -128; else if (i > 127) i = 127;
-        *p = (uint8_t)(int8_t)i;
+        if (s <= -128.0f) s = -128.0f; else if (s >= 127.0f) s = 127.0f;
+        *p = (uint8_t)(int8_t)(int32_t)s;
         break;
     }
     case VPPC_GQR_S16: {
-        int32_t i = (int32_t)s;
-        if (i < -32768) i = -32768; else if (i > 32767) i = 32767;
-        vppc_be16_store(p, (uint16_t)(int16_t)i);
+        if (s <= -32768.0f) s = -32768.0f; else if (s >= 32767.0f) s = 32767.0f;
+        vppc_be16_store(p, (uint16_t)(int16_t)(int32_t)s);
         break;
     }
     default:
@@ -353,7 +363,7 @@ VPPC_INLINE vppc_ps_t vppc_psq_load(const void *be_ptr, uint32_t gqr, int w) {
     if (ld_scale >= 32) ld_scale -= 64;
     float inv_scale = vppc_gqr_pow2(-ld_scale);
     const uint8_t *p = (const uint8_t *)be_ptr;
-    size_t step = (ld_type == VPPC_GQR_U8 || ld_type == VPPC_GQR_S8) ? 1u : 2u;
+    size_t step = vppc_gqr_elem_size(ld_type);
     float e0 = vppc_gqr_dequant_elem(p, ld_type, inv_scale);
     float e1 = w ? 1.0f : vppc_gqr_dequant_elem(p + step, ld_type, inv_scale);
     return vppc_ps_make(e0, e1);
@@ -371,7 +381,7 @@ VPPC_INLINE void vppc_psq_store(void *be_ptr, vppc_ps_t v, uint32_t gqr, int w) 
     if (st_scale >= 32) st_scale -= 64;
     float scale = vppc_gqr_pow2(st_scale);
     uint8_t *p = (uint8_t *)be_ptr;
-    size_t step = (st_type == VPPC_GQR_U8 || st_type == VPPC_GQR_S8) ? 1u : 2u;
+    size_t step = vppc_gqr_elem_size(st_type);
     vppc_gqr_quant_elem(p, vppc_ps_lo(v), st_type, scale);
     if (!w) {
         vppc_gqr_quant_elem(p + step, vppc_ps_hi(v), st_type, scale);

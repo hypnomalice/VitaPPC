@@ -77,31 +77,46 @@ int main(void) {
         VPPC_CHECK(nearf(out_v[i][2], 4.0f * in_v[i][2] + 33.0f));
     }
 
-    /* 5. Big-endian vertex batch transform */
-    uint8_t be_verts[3][12];
-    for (int i = 0; i < 3; ++i) {
+    /* 5. Big-endian vertex batch transform (7 verts -> tests 4-wide NEON + tail) */
+    uint8_t be_verts[7][12];
+    for (int i = 0; i < 7; ++i) {
         vppc_bef32_store(be_verts[i] + 0, in_v[i][0]);
         vppc_bef32_store(be_verts[i] + 4, in_v[i][1]);
         vppc_bef32_store(be_verts[i] + 8, in_v[i][2]);
     }
-    float out_be[3][3];
-    vppc_mtx34_transform_pos_be_batch(&c, be_verts, 12u, out_be, 12u, 3u);
-    for (int i = 0; i < 3; ++i) {
+    float out_be[7][3];
+    vppc_mtx34_transform_pos_be_batch(&c, be_verts, 12u, out_be, 12u, 7u);
+    for (int i = 0; i < 7; ++i) {
         VPPC_CHECK(nearf(out_be[i][0], out_v[i][0]));
         VPPC_CHECK(nearf(out_be[i][1], out_v[i][1]));
         VPPC_CHECK(nearf(out_be[i][2], out_v[i][2]));
     }
 
-    /* 6. Indexed matrix-palette skinning */
-    VppcMtx34 pal[2] = { t, s };
-    uint8_t idx[2] = { 0, 1 };
-    float sp[6] = { 1, 2, 3,  1, 2, 3 };
-    float sn[6] = { 1, 0, 0,  0, 1, 0 };
-    float dp[6], dn[6];
-    vppc_mtx34_skin_indexed_batch(pal, 2, idx, sp, sn, dp, dn, 2);
-    VPPC_CHECK(nearf(dp[0], 11.0f) && nearf(dp[1], 22.0f) && nearf(dp[2], 33.0f));
-    VPPC_CHECK(nearf(dp[3], 3.0f)  && nearf(dp[4], 8.0f)  && nearf(dp[5], 15.0f));
-    VPPC_CHECK(nearf(dn[0], 1.0f)  && nearf(dn[4], 3.0f));
+    /* 6. Indexed matrix-palette skinning (mixed singletons + 4-wide same-bone runs + out-of-range idx) */
+    VppcMtx34 pal[3] = { t, s, c };
+    uint8_t idx[11] = { 0, 1, 2, 2, 2, 2, 1, 1, 1, 1, 99 /* clamps to 0 */ };
+    float sp[33], sn[33], dp[33], dn[33];
+    for (int i = 0; i < 11; ++i) {
+        sp[i * 3 + 0] = (float)(i + 1);
+        sp[i * 3 + 1] = (float)(i * 2 - 3);
+        sp[i * 3 + 2] = (float)(-i + 0.5f);
+        sn[i * 3 + 0] = (i % 3 == 0) ? 1.0f : 0.25f;
+        sn[i * 3 + 1] = (i % 3 == 1) ? 1.0f : -0.5f;
+        sn[i * 3 + 2] = (i % 3 == 2) ? 1.0f : 0.75f;
+    }
+    vppc_mtx34_skin_indexed_batch(pal, 3u, idx, sp, sn, dp, dn, 11u);
+    for (int i = 0; i < 11; ++i) {
+        uint32_t m_idx = (idx[i] < 3u) ? idx[i] : 0u;
+        const VppcMtx34 *m = &pal[m_idx];
+        float px = sp[i * 3 + 0], py = sp[i * 3 + 1], pz = sp[i * 3 + 2];
+        float nx = sn[i * 3 + 0], ny = sn[i * 3 + 1], nz = sn[i * 3 + 2];
+        VPPC_CHECK(nearf(dp[i * 3 + 0], m->m[0][0] * px + m->m[0][1] * py + m->m[0][2] * pz + m->m[0][3]));
+        VPPC_CHECK(nearf(dp[i * 3 + 1], m->m[1][0] * px + m->m[1][1] * py + m->m[1][2] * pz + m->m[1][3]));
+        VPPC_CHECK(nearf(dp[i * 3 + 2], m->m[2][0] * px + m->m[2][1] * py + m->m[2][2] * pz + m->m[2][3]));
+        VPPC_CHECK(nearf(dn[i * 3 + 0], m->m[0][0] * nx + m->m[0][1] * ny + m->m[0][2] * nz));
+        VPPC_CHECK(nearf(dn[i * 3 + 1], m->m[1][0] * nx + m->m[1][1] * ny + m->m[1][2] * nz));
+        VPPC_CHECK(nearf(dn[i * 3 + 2], m->m[2][0] * nx + m->m[2][1] * ny + m->m[2][2] * nz));
+    }
 
     printf("[PASS] test_vppc_mtx\n");
     return 0;

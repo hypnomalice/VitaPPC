@@ -15,10 +15,16 @@ def find_gcov_tool(explicit: str | None) -> str:
         return explicit
     vitasdk = os.environ.get("VITASDK")
     if vitasdk:
-        cand = Path(vitasdk) / "bin" / "arm-vita-eabi-gcov-tool"
-        if cand.exists():
-            return str(cand)
-    for name in ("arm-vita-eabi-gcov-tool", "gcov-tool"):
+        for exe in ("arm-vita-eabi-gcov-tool", "arm-vita-eabi-gcov-tool.exe"):
+            cand = Path(vitasdk) / "bin" / exe
+            if cand.exists():
+                return str(cand)
+    for name in (
+        "arm-vita-eabi-gcov-tool",
+        "arm-vita-eabi-gcov-tool.exe",
+        "gcov-tool",
+        "gcov-tool.exe",
+    ):
         found = shutil.which(name)
         if found:
             return found

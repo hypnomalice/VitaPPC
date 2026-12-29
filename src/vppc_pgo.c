@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "vitappc/vitappc_pgo.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,10 +29,16 @@ extern VPPC_WEAK void __gcov_filename_to_gcfn(const char *,
 extern VPPC_WEAK const struct gcov_info *const __gcov_info_start[];
 extern VPPC_WEAK const struct gcov_info *const __gcov_info_end[];
 
+typedef union VppcPgoAllocHdr {
+    union VppcPgoAllocHdr *next;
+    max_align_t            _align;
+} VppcPgoAllocHdr;
+
 typedef struct VppcPgoStream {
-    FILE    *file;
-    uint32_t bytes;
-    int      failed;
+    FILE            *file;
+    uint32_t         bytes;
+    int              failed;
+    VppcPgoAllocHdr *allocs;
 } VppcPgoStream;
 
 static void pgo_write_cb(const void *data, unsigned bytes, void *ctx) {
@@ -49,8 +56,30 @@ static void pgo_filename_cb(const char *name, void *ctx) {
 }
 
 static void *pgo_alloc_cb(unsigned bytes, void *ctx) {
-    (void)ctx;
-    return malloc(bytes);
+    VppcPgoStream *s = (VppcPgoStream *)ctx;
+    size_t hdr_sz = sizeof(VppcPgoAllocHdr);
+    if ((size_t)bytes > SIZE_MAX - hdr_sz) {
+        s->failed = 1;
+        return NULL;
+    }
+    VppcPgoAllocHdr *hdr = (VppcPgoAllocHdr *)malloc(hdr_sz + (size_t)bytes);
+    if (!hdr) {
+        s->failed = 1;
+        return NULL;
+    }
+    hdr->next = s->allocs;
+    s->allocs = hdr;
+    return (void *)(hdr + 1);
+}
+
+static void pgo_free_allocs(VppcPgoStream *s) {
+    VppcPgoAllocHdr *cur = s->allocs;
+    while (cur) {
+        VppcPgoAllocHdr *next = cur->next;
+        free(cur);
+        cur = next;
+    }
+    s->allocs = NULL;
 }
 
 static int pgo_runtime_available(void) {
@@ -95,25 +124,38 @@ VppcResult vppc_pgo_checkpoint(const char *out_dir, uint32_t stage, VppcPgoStats
 #endif
     char final_path[256];
     char part_path[256];
-    snprintf(final_path, sizeof(final_path), "%s/%03u.gcov", out_dir, stage);
-    snprintf(part_path, sizeof(part_path), "%s/%03u.partial", out_dir, stage);
+    int n_final = snprintf(final_path, sizeof(final_path), "%s/%03u.gcov", out_dir, stage);
+    int n_part  = snprintf(part_path,  sizeof(part_path),  "%s/%03u.partial", out_dir, stage);
+    if (n_final < 0 || (size_t)n_final >= sizeof(final_path) ||
+        n_part  < 0 || (size_t)n_part  >= sizeof(part_path)) {
+        return VPPC_ERR_INVALID_ARG;
+    }
 
-    VppcPgoStream st = { fopen(part_path, "wb"), 0u, 0 };
+    VppcPgoStream st = { fopen(part_path, "wb"), 0u, 0, NULL };
     uint32_t objects = 0u;
     if (!st.file) return VPPC_ERR_IO;
 
-    static char io_buf[32 * 1024];
-    setvbuf(st.file, io_buf, _IOFBF, sizeof(io_buf));
+    char *io_buf = (char *)malloc(32u * 1024u);
+    if (io_buf) {
+        setvbuf(st.file, io_buf, _IOFBF, 32u * 1024u);
+    }
 
     for (const struct gcov_info *const *it = __gcov_info_start;
          it != __gcov_info_end && !st.failed; ++it) {
         __gcov_info_to_gcda(*it, pgo_filename_cb, pgo_write_cb, pgo_alloc_cb, &st);
+        pgo_free_allocs(&st);
         objects++;
     }
+    pgo_free_allocs(&st);
 
     if (fclose(st.file) != 0 || st.bytes == 0u) st.failed = 1;
-    if (!st.failed && rename(part_path, final_path) != 0) st.failed = 1;
-    if (st.failed) remove(part_path);
+    free(io_buf);
+
+    if (!st.failed) {
+        (void)remove(final_path);
+        if (rename(part_path, final_path) != 0) st.failed = 1;
+    }
+    if (st.failed) (void)remove(part_path);
 
     if (out_stats) {
         out_stats->object_count = objects;
