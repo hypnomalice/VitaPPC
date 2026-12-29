@@ -8,19 +8,25 @@
 #include <psp2/io/stat.h>
 #endif
 
-#if defined(VITAPPC_PGO_GENERATE) && VITAPPC_PGO_GENERATE
-struct gcov_info;
-void __gcov_info_to_gcda(const struct gcov_info *,
-                         void (*)(const char *, void *),
-                         void (*)(const void *, unsigned, void *),
-                         void *(*)(unsigned, void *),
-                         void *);
-void __gcov_filename_to_gcfn(const char *,
-                             void (*)(const void *, unsigned, void *),
-                             void *);
+#if defined(__GNUC__) || defined(__clang__)
+#define VPPC_WEAK __attribute__((weak))
+#else
+#define VPPC_WEAK
+#endif
 
-extern const struct gcov_info *const __gcov_info_start[];
-extern const struct gcov_info *const __gcov_info_end[];
+#if defined(__GNUC__) || defined(__clang__)
+struct gcov_info;
+extern VPPC_WEAK void __gcov_info_to_gcda(const struct gcov_info *,
+                                          void (*)(const char *, void *),
+                                          void (*)(const void *, unsigned, void *),
+                                          void *(*)(unsigned, void *),
+                                          void *);
+extern VPPC_WEAK void __gcov_filename_to_gcfn(const char *,
+                                              void (*)(const void *, unsigned, void *),
+                                              void *);
+
+extern VPPC_WEAK const struct gcov_info *const __gcov_info_start[];
+extern VPPC_WEAK const struct gcov_info *const __gcov_info_end[];
 
 typedef struct VppcPgoStream {
     FILE    *file;
@@ -46,11 +52,27 @@ static void *pgo_alloc_cb(unsigned bytes, void *ctx) {
     (void)ctx;
     return malloc(bytes);
 }
+
+static int pgo_runtime_available(void) {
+    void (*volatile to_gcda)(const struct gcov_info *,
+                             void (*)(const char *, void *),
+                             void (*)(const void *, unsigned, void *),
+                             void *(*)(unsigned, void *),
+                             void *) = __gcov_info_to_gcda;
+    void (*volatile to_gcfn)(const char *,
+                             void (*)(const void *, unsigned, void *),
+                             void *) = __gcov_filename_to_gcfn;
+    const struct gcov_info *const *volatile start_p = __gcov_info_start;
+    const struct gcov_info *const *volatile end_p = __gcov_info_end;
+    return (to_gcda != NULL && to_gcfn != NULL &&
+            start_p != NULL && end_p != NULL &&
+            start_p != end_p) ? 1 : 0;
+}
 #endif
 
 int vppc_pgo_is_generate_build(void) {
-#if defined(VITAPPC_PGO_GENERATE) && VITAPPC_PGO_GENERATE
-    return 1;
+#if defined(__GNUC__) || defined(__clang__)
+    return pgo_runtime_available();
 #else
     return 0;
 #endif
@@ -61,7 +83,12 @@ VppcResult vppc_pgo_checkpoint(const char *out_dir, uint32_t stage, VppcPgoStats
         memset(out_stats, 0, sizeof(*out_stats));
         out_stats->stage = stage;
     }
-#if defined(VITAPPC_PGO_GENERATE) && VITAPPC_PGO_GENERATE
+#if defined(__GNUC__) || defined(__clang__)
+    if (!pgo_runtime_available()) {
+        (void)out_dir;
+        if (out_stats) out_stats->ok = 1;
+        return VPPC_OK;
+    }
     if (!out_dir || !out_dir[0]) return VPPC_ERR_INVALID_ARG;
 #if VPPC_VITA
     sceIoMkdir(out_dir, 0777);
