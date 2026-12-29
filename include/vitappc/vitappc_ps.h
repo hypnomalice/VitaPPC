@@ -33,8 +33,7 @@ typedef enum VppcGqrType {
 
 VPPC_INLINE vppc_ps_t vppc_ps_make(float ps0, float ps1) {
 #if VPPC_ARM_NEON
-    float tmp[2] = { ps0, ps1 };
-    return vld1_f32(tmp);
+    return vset_lane_f32(ps1, vdup_n_f32(ps0), 1);
 #else
     vppc_ps_t r = { ps0, ps1 };
     return r;
@@ -167,14 +166,24 @@ VPPC_INLINE vppc_ps_t vppc_ps_madds1(vppc_ps_t a, vppc_ps_t c, vppc_ps_t b) {
 #endif
 }
 
-/* ps_sum0: { a.ps0 + b.ps1, c.ps1 } */
+/* ps_sum0: { a.ps0 + b.ps1, c.ps1 } (pure NEON: vext + vadd + vtrn) */
 VPPC_INLINE vppc_ps_t vppc_ps_sum0(vppc_ps_t a, vppc_ps_t c, vppc_ps_t b) {
+#if VPPC_ARM_NEON
+    float32x2_t s = vadd_f32(vext_f32(a, a, 1), b);
+    return vtrn_f32(s, c).val[1];
+#else
     return vppc_ps_make(vppc_ps_lo(a) + vppc_ps_hi(b), vppc_ps_hi(c));
+#endif
 }
 
-/* ps_sum1: { c.ps0, a.ps0 + b.ps1 } */
+/* ps_sum1: { c.ps0, a.ps0 + b.ps1 } (pure NEON: vext + vadd + vtrn) */
 VPPC_INLINE vppc_ps_t vppc_ps_sum1(vppc_ps_t a, vppc_ps_t c, vppc_ps_t b) {
+#if VPPC_ARM_NEON
+    float32x2_t s = vadd_f32(a, vext_f32(b, b, 1));
+    return vtrn_f32(c, s).val[0];
+#else
     return vppc_ps_make(vppc_ps_lo(c), vppc_ps_lo(a) + vppc_ps_hi(b));
+#endif
 }
 
 /* Merge ops: { a.psX, b.psY } */
@@ -352,6 +361,10 @@ VPPC_INLINE void vppc_gqr_quant_elem(uint8_t *p, float v, uint32_t gqr_type, flo
     }
 }
 
+/* Out-of-line cold non-F32 quantization slow paths (keeps inlined psq_l/psq_st tiny). */
+vppc_ps_t vppc_psq_load_slow(const void *be_ptr, uint32_t gqr, int w) VPPC_NOINLINE VPPC_COLD;
+void      vppc_psq_store_slow(void *be_ptr, vppc_ps_t v, uint32_t gqr, int w) VPPC_NOINLINE VPPC_COLD;
+
 /* psq_l: W=1 loads single {elem0, 1.0f}; W=0 loads pair {elem0, elem1}. */
 VPPC_INLINE vppc_ps_t vppc_psq_load(const void *be_ptr, uint32_t gqr, int w) {
     uint32_t ld_type = (gqr >> 16) & 7u;
@@ -359,14 +372,7 @@ VPPC_INLINE vppc_ps_t vppc_psq_load(const void *be_ptr, uint32_t gqr, int w) {
         if (w) return vppc_ps_make(vppc_bef32_load(be_ptr), 1.0f);
         return vppc_ps_load_be_f32(be_ptr);
     }
-    int32_t ld_scale = (int32_t)((gqr >> 24) & 0x3Fu);
-    if (ld_scale >= 32) ld_scale -= 64;
-    float inv_scale = vppc_gqr_pow2(-ld_scale);
-    const uint8_t *p = (const uint8_t *)be_ptr;
-    size_t step = vppc_gqr_elem_size(ld_type);
-    float e0 = vppc_gqr_dequant_elem(p, ld_type, inv_scale);
-    float e1 = w ? 1.0f : vppc_gqr_dequant_elem(p + step, ld_type, inv_scale);
-    return vppc_ps_make(e0, e1);
+    return vppc_psq_load_slow(be_ptr, gqr, w);
 }
 
 /* psq_st: W=1 stores ps0 only; W=0 stores both ps0 and ps1. */
@@ -377,15 +383,7 @@ VPPC_INLINE void vppc_psq_store(void *be_ptr, vppc_ps_t v, uint32_t gqr, int w) 
         else   vppc_ps_store_be_f32(be_ptr, v);
         return;
     }
-    int32_t st_scale = (int32_t)((gqr >> 8) & 0x3Fu);
-    if (st_scale >= 32) st_scale -= 64;
-    float scale = vppc_gqr_pow2(st_scale);
-    uint8_t *p = (uint8_t *)be_ptr;
-    size_t step = vppc_gqr_elem_size(st_type);
-    vppc_gqr_quant_elem(p, vppc_ps_lo(v), st_type, scale);
-    if (!w) {
-        vppc_gqr_quant_elem(p + step, vppc_ps_hi(v), st_type, scale);
-    }
+    vppc_psq_store_slow(be_ptr, v, gqr, w);
 }
 
 #ifdef __cplusplus

@@ -132,28 +132,19 @@ typedef struct VppcMemMap {
 VppcResult vppc_mem_init(VppcMemMap *map, const VppcMemConfig *cfg);
 void vppc_mem_shutdown(VppcMemMap *map);
 
-/* Fast-path guest EA -> host pointer for GC/Wii 0x80000000/0xC0000000 + optional LC/VM. */
+/* Out-of-line cold slow path for LC (0xE0xxxxxx), MEM2 (0x90xxxxxx/0xD0xxxxxx), SW-TLB, mirrors & OOB. */
+uint8_t *vppc_mem_ptr_slow(const VppcMemMap *VPPC_RESTRICT m, uint32_t ea, int is_write) VPPC_NOINLINE VPPC_COLD;
+
+/* Fast-path guest EA -> host pointer for GC/Wii 0x80000000/0xC0000000 MEM1 + out-of-line LC/MEM2/VM.
+ * Hot inline path stays tiny for Cortex-A9's 32 KiB L1I & 512-entry BTB. */
 VPPC_INLINE uint8_t *vppc_mem_ptr(const VppcMemMap *VPPC_RESTRICT m, uint32_t ea, int is_write) {
-    if (VPPC_UNLIKELY(m->vm_fn != NULL && ea >= m->vm_lo && ea < m->vm_hi)) {
-        uint32_t pa = m->vm_fn(ea, is_write, m->vm_user);
-        uint32_t off_vm = pa & m->mem1_mask;
-        return VPPC_LIKELY(off_vm < m->mem1_size) ? (m->mem1 + off_vm) : NULL;
+    uint32_t off1 = (ea & 0xBFFFFFFFu) - 0x80000000u;
+    if (VPPC_LIKELY(off1 < m->mem1_size &&
+                    (uint32_t)(ea - m->vm_lo) >= (uint32_t)(m->vm_hi - m->vm_lo) &&
+                    (int32_t)m->mem1_mask >= 0)) {
+        return m->mem1 + off1;
     }
-    if (VPPC_UNLIKELY(m->lc != NULL && (ea & 0xFFFC0000u) == 0xE0000000u)) {
-        return m->lc + (ea & m->lc_mask);
-    }
-    if (VPPC_UNLIKELY(m->mem2 != NULL && ((ea & 0x3FFFFFFFu) >= 0x10000000u))) {
-        uint32_t off2 = (ea & 0x3FFFFFFFu) - 0x10000000u;
-        if (VPPC_LIKELY(off2 < m->mem2_size)) {
-            return m->mem2 + off2;
-        }
-        return NULL;
-    }
-    uint32_t off1 = ea & m->mem1_mask;
-    if (VPPC_UNLIKELY(off1 >= m->mem1_size)) {
-        return NULL;
-    }
-    return m->mem1 + off1;
+    return vppc_mem_ptr_slow(m, ea, is_write);
 }
 
 /* Zero-branch fast path for guaranteed MEM1 / stack accesses (0x80000000..0x817FFFFF). */

@@ -68,24 +68,36 @@ void vppc_mtx44_store_be(void *be_dst, const VppcMtx44 *src) {
 }
 
 void vppc_mtx34_mul(VppcMtx34 *out, const VppcMtx34 *a, const VppcMtx34 *b) {
-    VppcMtx34 tmp;
 #if VPPC_ARM_NEON
-    static const float k_row3[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    /* Keep all rows in NEON registers (no stack tmp copy, aliasing-safe, no {0,0,0,1} row load). */
     float32x4_t b0 = vld1q_f32(b->m[0]);
     float32x4_t b1 = vld1q_f32(b->m[1]);
     float32x4_t b2 = vld1q_f32(b->m[2]);
-    float32x4_t b3 = vld1q_f32(k_row3);
-    for (int r = 0; r < 3; ++r) {
-        float32x4_t ar = vld1q_f32(a->m[r]);
-        float32x2_t ar_lo = vget_low_f32(ar);
-        float32x2_t ar_hi = vget_high_f32(ar);
-        float32x4_t acc = vmulq_lane_f32(b0, ar_lo, 0);
-        acc = vmlaq_lane_f32(acc, b1, ar_lo, 1);
-        acc = vmlaq_lane_f32(acc, b2, ar_hi, 0);
-        acc = vmlaq_lane_f32(acc, b3, ar_hi, 1);
-        vst1q_f32(tmp.m[r], acc);
-    }
+
+    float32x4_t a0 = vld1q_f32(a->m[0]);
+    float32x4_t a1 = vld1q_f32(a->m[1]);
+    float32x4_t a2 = vld1q_f32(a->m[2]);
+
+    float32x4_t c0 = vmlaq_lane_f32(
+        vmlaq_lane_f32(vmulq_lane_f32(b0, vget_low_f32(a0), 0), b1, vget_low_f32(a0), 1),
+        b2, vget_high_f32(a0), 0);
+    c0 = vsetq_lane_f32(vgetq_lane_f32(c0, 3) + vgetq_lane_f32(a0, 3), c0, 3);
+
+    float32x4_t c1 = vmlaq_lane_f32(
+        vmlaq_lane_f32(vmulq_lane_f32(b0, vget_low_f32(a1), 0), b1, vget_low_f32(a1), 1),
+        b2, vget_high_f32(a1), 0);
+    c1 = vsetq_lane_f32(vgetq_lane_f32(c1, 3) + vgetq_lane_f32(a1, 3), c1, 3);
+
+    float32x4_t c2 = vmlaq_lane_f32(
+        vmlaq_lane_f32(vmulq_lane_f32(b0, vget_low_f32(a2), 0), b1, vget_low_f32(a2), 1),
+        b2, vget_high_f32(a2), 0);
+    c2 = vsetq_lane_f32(vgetq_lane_f32(c2, 3) + vgetq_lane_f32(a2, 3), c2, 3);
+
+    vst1q_f32(out->m[0], c0);
+    vst1q_f32(out->m[1], c1);
+    vst1q_f32(out->m[2], c2);
 #else
+    VppcMtx34 tmp;
     for (int r = 0; r < 3; ++r) {
         float a0 = a->m[r][0], a1 = a->m[r][1], a2 = a->m[r][2], a3 = a->m[r][3];
         tmp.m[r][0] = a0 * b->m[0][0] + a1 * b->m[1][0] + a2 * b->m[2][0];
@@ -93,8 +105,8 @@ void vppc_mtx34_mul(VppcMtx34 *out, const VppcMtx34 *a, const VppcMtx34 *b) {
         tmp.m[r][2] = a0 * b->m[0][2] + a1 * b->m[1][2] + a2 * b->m[2][2];
         tmp.m[r][3] = a0 * b->m[0][3] + a1 * b->m[1][3] + a2 * b->m[2][3] + a3;
     }
-#endif
     *out = tmp;
+#endif
 }
 
 void vppc_mtx44_mul(VppcMtx44 *out, const VppcMtx44 *a, const VppcMtx44 *b) {
@@ -229,9 +241,16 @@ void vppc_mtx34_transform_pos_batch(
         float32x4_t r = vmlaq_n_f32(col3, col0, xyz[0]);
         r = vmlaq_n_f32(r, col1, xyz[1]);
         r = vmlaq_n_f32(r, col2, xyz[2]);
-        float out3[4];
-        vst1q_f32(out3, r);
-        memcpy(dp + i * dst_stride, out3, 12u);
+        uint8_t *dst = dp + i * dst_stride;
+        if (VPPC_LIKELY(((uintptr_t)dst & 3u) == 0u)) {
+            float *df = (float *)(void *)dst;
+            vst1_f32(df, vget_low_f32(r));
+            vst1q_lane_f32(df + 2u, r, 2);
+        } else {
+            float out3[4];
+            vst1q_f32(out3, r);
+            memcpy(dst, out3, 12u);
+        }
     }
 #else
     for (; i < count; ++i) {
@@ -313,9 +332,16 @@ void vppc_mtx34_transform_pos_be_batch(
         float32x4_t r = vmlaq_n_f32(col3, col0, x);
         r = vmlaq_n_f32(r, col1, y);
         r = vmlaq_n_f32(r, col2, z);
-        float out4[4];
-        vst1q_f32(out4, r);
-        memcpy(dp + i * dst_stride, out4, 12u);
+        uint8_t *dst = dp + i * dst_stride;
+        if (VPPC_LIKELY(((uintptr_t)dst & 3u) == 0u)) {
+            float *df = (float *)(void *)dst;
+            vst1_f32(df, vget_low_f32(r));
+            vst1q_lane_f32(df + 2u, r, 2);
+        } else {
+            float out4[4];
+            vst1q_f32(out4, r);
+            memcpy(dst, out4, 12u);
+        }
     }
 #else
     for (; i < count; ++i) {
@@ -367,12 +393,12 @@ void vppc_mtx34_skin_indexed_batch(
             col3 = vcombine_f32(vget_high_f32(t01.val[1]), vget_high_f32(t23.val[1]));
         }
 
-        /* 4-wide NEON fast path whenever 4 consecutive vertices share the same bone matrix. */
+        /* 4-wide NEON fast path whenever 4 consecutive vertices share the same bone matrix
+         * (single 32-bit word compare replaces 3 byte loads + 3 clamps + 3 branches). */
         if (i + 4u <= count) {
-            uint32_t i1 = mtx_indices[i + 1u]; if (VPPC_UNLIKELY(i1 >= palette_count)) i1 = 0u;
-            uint32_t i2 = mtx_indices[i + 2u]; if (VPPC_UNLIKELY(i2 >= palette_count)) i2 = 0u;
-            uint32_t i3 = mtx_indices[i + 3u]; if (VPPC_UNLIKELY(i3 >= palette_count)) i3 = 0u;
-            if (i1 == idx && i2 == idx && i3 == idx) {
+            uint32_t w4;
+            memcpy(&w4, mtx_indices + i, sizeof(w4));
+            if (w4 == (uint32_t)mtx_indices[i] * 0x01010101u) {
                 float32x2_t r0_lo = vget_low_f32(r0), r0_hi = vget_high_f32(r0);
                 float32x2_t r1_lo = vget_low_f32(r1), r1_hi = vget_high_f32(r1);
                 float32x2_t r2_lo = vget_low_f32(r2), r2_hi = vget_high_f32(r2);
@@ -401,22 +427,18 @@ void vppc_mtx34_skin_indexed_batch(
         float32x4_t rp = vmlaq_n_f32(col3, col0, p[0]);
         rp = vmlaq_n_f32(rp, col1, p[1]);
         rp = vmlaq_n_f32(rp, col2, p[2]);
-        float outp[4];
-        vst1q_f32(outp, rp);
-        dst_pos3[i * 3u + 0u] = outp[0];
-        dst_pos3[i * 3u + 1u] = outp[1];
-        dst_pos3[i * 3u + 2u] = outp[2];
+        float *dp_i = dst_pos3 + i * 3u;
+        vst1_f32(dp_i, vget_low_f32(rp));
+        vst1q_lane_f32(dp_i + 2u, rp, 2);
 
         if (do_nrm) {
             const float *n = src_nrm3 + i * 3u;
             float32x4_t rn = vmulq_n_f32(col0, n[0]);
             rn = vmlaq_n_f32(rn, col1, n[1]);
             rn = vmlaq_n_f32(rn, col2, n[2]);
-            float outn[4];
-            vst1q_f32(outn, rn);
-            dst_nrm3[i * 3u + 0u] = outn[0];
-            dst_nrm3[i * 3u + 1u] = outn[1];
-            dst_nrm3[i * 3u + 2u] = outn[2];
+            float *dn_i = dst_nrm3 + i * 3u;
+            vst1_f32(dn_i, vget_low_f32(rn));
+            vst1q_lane_f32(dn_i + 2u, rn, 2);
         }
         ++i;
     }

@@ -35,6 +35,14 @@ int main(void) {
     VppcGuestFn f1 = vppc_dispatch_lookup_cached(&tbl, &cache, 0x80003100u);
     VppcGuestFn f2 = vppc_dispatch_lookup_cached(&tbl, &cache, 0x80100004u);
     VPPC_CHECK(f1 == fn_a && f2 == fn_b);
+    /* Second lookup hits direct-mapped IC (XOR-hashed index) */
+    VPPC_CHECK(vppc_dispatch_lookup_cached(&tbl, &cache, 0x80003100u) == fn_a);
+    VPPC_CHECK(vppc_dispatch_lookup_cached(&tbl, &cache, 0x80100004u) == fn_b);
+    /* Two addresses differing by 0x400 (same low bits, different page bits) don't collide under XOR hash */
+    VPPC_CHECK(vppc_dispatch_set(&tbl, 0x80003500u, fn_b) == VPPC_OK);
+    VPPC_CHECK(vppc_dispatch_lookup_cached(&tbl, &cache, 0x80003500u) == fn_b);
+    VPPC_CHECK(vppc_dispatch_lookup_cached(&tbl, &cache, 0x80003100u) == fn_a);
+    VPPC_CHECK(vppc_dispatch_set(&tbl, 0x80003500u, NULL) == VPPC_OK);
     f1(&acc);
     f2(&acc);
     VPPC_CHECK(acc == 30);

@@ -50,6 +50,28 @@ int main(void) {
     vppc_bswap64_buf(d64, s64, 5);
     for (int i = 0; i < 5; ++i) VPPC_CHECK(d64[i] == vppc_bswap64(s64[i]));
 
+    /* Large buffers (>64B cache line) exercising 4x-unrolled NEON loop + in-place bswap */
+    uint16_t big16[75], out16[75];
+    for (int i = 0; i < 75; ++i) big16[i] = (uint16_t)(0x1200u + i * 7u);
+    vppc_bswap16_buf(out16, big16, 75);
+    for (int i = 0; i < 75; ++i) VPPC_CHECK(out16[i] == vppc_bswap16(big16[i]));
+    vppc_bswap16_buf(out16, out16, 75);
+    for (int i = 0; i < 75; ++i) VPPC_CHECK(out16[i] == big16[i]);
+
+    uint32_t big32[37], out32[37];
+    for (int i = 0; i < 37; ++i) big32[i] = 0xA0B0C0D0u + (uint32_t)i * 0x01020305u;
+    vppc_bswap32_buf(out32, big32, 37);
+    for (int i = 0; i < 37; ++i) VPPC_CHECK(out32[i] == vppc_bswap32(big32[i]));
+    vppc_bswap32_buf(out32, out32, 37);
+    for (int i = 0; i < 37; ++i) VPPC_CHECK(out32[i] == big32[i]);
+
+    uint64_t big64[19], out64[19];
+    for (int i = 0; i < 19; ++i) big64[i] = 0x0102030405060708ULL + (uint64_t)i * 0x102030405ULL;
+    vppc_bswap64_buf(out64, big64, 19);
+    for (int i = 0; i < 19; ++i) VPPC_CHECK(out64[i] == vppc_bswap64(big64[i]));
+    vppc_bswap64_buf(out64, out64, 19);
+    for (int i = 0; i < 19; ++i) VPPC_CHECK(out64[i] == big64[i]);
+
     /* 3. Compact 32-bit MEM1 + MEM2 + LC + SW-TLB mapping */
     int vm_hits = 0;
     VppcMemConfig cfg = {0};

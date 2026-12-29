@@ -12,6 +12,7 @@ option(VITAPPC_BUILD_EXAMPLES "Build PS Vita quickstart example (Vita builds onl
 
 add_library(VitaPPC STATIC
     src/vppc_mem.c
+    src/vppc_ps.c
     src/vppc_mtx.c
     src/vppc_dispatch.c
     src/vppc_sched.c
@@ -38,8 +39,8 @@ target_compile_options(VitaPPC PRIVATE
 
 if(VITA)
     target_compile_options(VitaPPC PRIVATE
-        -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
-        -fno-math-errno -fno-trapping-math
+        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard
+        -fomit-frame-pointer -fno-math-errno -fno-trapping-math
     )
     target_link_libraries(VitaPPC PUBLIC
         SceKernelThreadMgr_stub

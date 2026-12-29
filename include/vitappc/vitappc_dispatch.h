@@ -63,21 +63,24 @@ VppcResult vppc_dispatch_register_batch(VppcDispatchTable *tbl, const VppcDispat
 /* Unregister a guest address range (e.g. when unloading a GC/Wii REL or PS3 PRX overlay). */
 void vppc_dispatch_clear_range(VppcDispatchTable *tbl, uint32_t start_addr, uint32_t size_bytes);
 
-/* Strict O(1) lookup: 2 memory loads, zero loops. Returns NULL if unregistered/out-of-range. */
+/* Strict O(1) lookup: 2 memory loads, zero loops, zero l2==NULL branch (empty pages point to shared zero L2). */
 VPPC_INLINE VppcGuestFn vppc_dispatch_lookup(const VppcDispatchTable *VPPC_RESTRICT tbl, uint32_t guest_addr) {
     uint32_t rel = guest_addr - tbl->base_addr;
     if (VPPC_UNLIKELY(rel >= tbl->size_bytes || (rel & 3u) != 0u)) {
         return NULL;
     }
     uint32_t page = rel >> VPPC_DISPATCH_PAGE_SHIFT;
-    VppcGuestFn *l2 = tbl->l1[page];
-    if (VPPC_UNLIKELY(l2 == NULL)) {
-        return NULL;
-    }
-    return l2[(rel >> 2) & VPPC_DISPATCH_PAGE_MASK];
+    return tbl->l1[page][(rel >> 2) & VPPC_DISPATCH_PAGE_MASK];
 }
 
 void vppc_icache_reset(VppcCallCache *cache);
+
+/* Out-of-line cold miss handler for vppc_dispatch_lookup_cached. */
+VppcGuestFn vppc_dispatch_lookup_cached_miss(
+    const VppcDispatchTable *VPPC_RESTRICT tbl,
+    VppcCallCache *VPPC_RESTRICT cache,
+    uint32_t guest_addr
+) VPPC_NOINLINE VPPC_COLD;
 
 /* Direct-mapped L1 hot cache backed by O(1) radix table. */
 VPPC_INLINE VppcGuestFn vppc_dispatch_lookup_cached(
@@ -85,17 +88,12 @@ VPPC_INLINE VppcGuestFn vppc_dispatch_lookup_cached(
     VppcCallCache *VPPC_RESTRICT cache,
     uint32_t guest_addr
 ) {
-    uint32_t idx = (guest_addr >> 2) & VPPC_ICACHE_MASK;
+    uint32_t idx = ((guest_addr >> 2) ^ (guest_addr >> 10)) & VPPC_ICACHE_MASK;
     VppcCallCacheSlot *s = &cache->slots[idx];
     if (VPPC_LIKELY(s->guest_addr == guest_addr && s->fn != NULL)) {
         return s->fn;
     }
-    VppcGuestFn fn = vppc_dispatch_lookup(tbl, guest_addr);
-    if (VPPC_LIKELY(fn != NULL)) {
-        s->guest_addr = guest_addr;
-        s->fn = fn;
-    }
-    return fn;
+    return vppc_dispatch_lookup_cached_miss(tbl, cache, guest_addr);
 }
 
 #ifdef __cplusplus

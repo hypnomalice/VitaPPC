@@ -121,11 +121,30 @@ VppcResult vppc_mem_init(VppcMemMap *map, const VppcMemConfig *cfg) {
         map->lc_mask = lc_mask;
     }
 
-    map->vm_lo = cfg->vm_lo;
-    map->vm_hi = cfg->vm_hi;
-    map->vm_fn = cfg->vm_fn;
-    map->vm_user = cfg->vm_user;
+    if (cfg->vm_fn != NULL && cfg->vm_hi > cfg->vm_lo) {
+        map->vm_lo = cfg->vm_lo;
+        map->vm_hi = cfg->vm_hi;
+        map->vm_fn = cfg->vm_fn;
+        map->vm_user = cfg->vm_user;
+    }
     return VPPC_OK;
+}
+
+uint8_t *vppc_mem_ptr_slow(const VppcMemMap *VPPC_RESTRICT m, uint32_t ea, int is_write) {
+    if (m->vm_fn != NULL && ea >= m->vm_lo && ea < m->vm_hi) {
+        uint32_t pa = m->vm_fn(ea, is_write, m->vm_user);
+        uint32_t off_vm = pa & m->mem1_mask;
+        return (off_vm < m->mem1_size) ? (m->mem1 + off_vm) : NULL;
+    }
+    if (m->lc != NULL && (ea & 0xFFFC0000u) == 0xE0000000u) {
+        return m->lc + (ea & m->lc_mask);
+    }
+    if (m->mem2 != NULL && ((ea & 0x3FFFFFFFu) >= 0x10000000u)) {
+        uint32_t off2 = (ea & 0x3FFFFFFFu) - 0x10000000u;
+        return (off2 < m->mem2_size) ? (m->mem2 + off2) : NULL;
+    }
+    uint32_t off1 = ea & m->mem1_mask;
+    return (off1 < m->mem1_size) ? (m->mem1 + off1) : NULL;
 }
 
 void vppc_mem_shutdown(VppcMemMap *map) {
@@ -144,6 +163,23 @@ void vppc_bswap16_buf(uint16_t *dst, const uint16_t *src, size_t count) {
 #if VPPC_ARM_NEON
     const uint8_t *s8 = (const uint8_t *)src;
     uint8_t *d8 = (uint8_t *)dst;
+    for (; i + 32u <= count; i += 32u) {
+        const uint8_t *sp = s8 + i * 2u;
+        uint8_t *dp = d8 + i * 2u;
+        __builtin_prefetch(sp + 128u, 0, 0);
+        uint8x16_t v0 = vld1q_u8(sp + 0u);
+        uint8x16_t v1 = vld1q_u8(sp + 16u);
+        uint8x16_t v2 = vld1q_u8(sp + 32u);
+        uint8x16_t v3 = vld1q_u8(sp + 48u);
+        v0 = vrev16q_u8(v0);
+        v1 = vrev16q_u8(v1);
+        v2 = vrev16q_u8(v2);
+        v3 = vrev16q_u8(v3);
+        vst1q_u8(dp + 0u,  v0);
+        vst1q_u8(dp + 16u, v1);
+        vst1q_u8(dp + 32u, v2);
+        vst1q_u8(dp + 48u, v3);
+    }
     for (; i + 8u <= count; i += 8u) {
         uint8x16_t v = vld1q_u8(s8 + i * 2u);
         vst1q_u8(d8 + i * 2u, vrev16q_u8(v));
@@ -159,6 +195,23 @@ void vppc_bswap32_buf(uint32_t *dst, const uint32_t *src, size_t count) {
 #if VPPC_ARM_NEON
     const uint8_t *s8 = (const uint8_t *)src;
     uint8_t *d8 = (uint8_t *)dst;
+    for (; i + 16u <= count; i += 16u) {
+        const uint8_t *sp = s8 + i * 4u;
+        uint8_t *dp = d8 + i * 4u;
+        __builtin_prefetch(sp + 128u, 0, 0);
+        uint8x16_t v0 = vld1q_u8(sp + 0u);
+        uint8x16_t v1 = vld1q_u8(sp + 16u);
+        uint8x16_t v2 = vld1q_u8(sp + 32u);
+        uint8x16_t v3 = vld1q_u8(sp + 48u);
+        v0 = vrev32q_u8(v0);
+        v1 = vrev32q_u8(v1);
+        v2 = vrev32q_u8(v2);
+        v3 = vrev32q_u8(v3);
+        vst1q_u8(dp + 0u,  v0);
+        vst1q_u8(dp + 16u, v1);
+        vst1q_u8(dp + 32u, v2);
+        vst1q_u8(dp + 48u, v3);
+    }
     for (; i + 4u <= count; i += 4u) {
         uint8x16_t v = vld1q_u8(s8 + i * 4u);
         vst1q_u8(d8 + i * 4u, vrev32q_u8(v));
@@ -174,6 +227,23 @@ void vppc_bswap64_buf(uint64_t *dst, const uint64_t *src, size_t count) {
 #if VPPC_ARM_NEON
     const uint8_t *s8 = (const uint8_t *)src;
     uint8_t *d8 = (uint8_t *)dst;
+    for (; i + 8u <= count; i += 8u) {
+        const uint8_t *sp = s8 + i * 8u;
+        uint8_t *dp = d8 + i * 8u;
+        __builtin_prefetch(sp + 128u, 0, 0);
+        uint8x16_t v0 = vld1q_u8(sp + 0u);
+        uint8x16_t v1 = vld1q_u8(sp + 16u);
+        uint8x16_t v2 = vld1q_u8(sp + 32u);
+        uint8x16_t v3 = vld1q_u8(sp + 48u);
+        v0 = vrev64q_u8(v0);
+        v1 = vrev64q_u8(v1);
+        v2 = vrev64q_u8(v2);
+        v3 = vrev64q_u8(v3);
+        vst1q_u8(dp + 0u,  v0);
+        vst1q_u8(dp + 16u, v1);
+        vst1q_u8(dp + 32u, v2);
+        vst1q_u8(dp + 48u, v3);
+    }
     for (; i + 2u <= count; i += 2u) {
         uint8x16_t v = vld1q_u8(s8 + i * 8u);
         vst1q_u8(d8 + i * 8u, vrev64q_u8(v));

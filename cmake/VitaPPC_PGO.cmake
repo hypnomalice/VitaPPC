@@ -12,7 +12,7 @@
 set(_VITAPPC_PGO_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(vitappc_enable_pgo MAIN_TARGET)
-    cmake_parse_arguments(VPGO "" "MODE;PROFILE_DIR;EXCLUDE_REGEX" "TARGETS" ${ARGN})
+    cmake_parse_arguments(VPGO "PROFILE_VALUES" "MODE;PROFILE_DIR;EXCLUDE_REGEX" "TARGETS" ${ARGN})
 
     if(NOT VPGO_MODE)
         if(DEFINED VITAPPC_PGO)
@@ -38,10 +38,15 @@ function(vitappc_enable_pgo MAIN_TARGET)
         set(VPGO_TARGETS ${MAIN_TARGET})
     endif()
 
+    set(_pv_flag -fno-profile-values)
+    if(VPGO_PROFILE_VALUES OR VITAPPC_PGO_PROFILE_VALUES)
+        set(_pv_flag -fprofile-values)
+    endif()
+
     if(VPGO_MODE STREQUAL "GENERATE")
         set(_flags
             "-fprofile-generate=${VPGO_PROFILE_DIR}"
-            -fno-profile-values
+            ${_pv_flag}
             -fprofile-info-section
             -fprofile-update=atomic
         )
@@ -56,8 +61,9 @@ function(vitappc_enable_pgo MAIN_TARGET)
         endif()
         set(_flags
             "-fprofile-use=${VPGO_PROFILE_DIR}"
-            -fno-profile-values
+            ${_pv_flag}
             -fprofile-correction
+            -freorder-blocks-and-partition
             -Wno-error=missing-profile
             -Wno-error=coverage-mismatch
         )

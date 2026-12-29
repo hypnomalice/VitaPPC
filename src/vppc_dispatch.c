@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Shared read-only zeroed 4 KiB L2 page pointed to by all empty L1 slots,
+ * eliminating the `l2 == NULL` branch from the inline vppc_dispatch_lookup hot path. */
+static VppcGuestFn s_empty_l2[VPPC_DISPATCH_PAGE_SLOTS];
+
 VppcResult vppc_dispatch_init(VppcDispatchTable *tbl, uint32_t base_addr, uint32_t size_bytes) {
     if (!tbl || size_bytes == 0u || (base_addr & 3u) != 0u) {
         return VPPC_ERR_INVALID_ARG;
@@ -18,9 +22,12 @@ VppcResult vppc_dispatch_init(VppcDispatchTable *tbl, uint32_t base_addr, uint32
     }
     uint32_t l1_pages = aligned_size >> VPPC_DISPATCH_PAGE_SHIFT;
 
-    tbl->l1 = (VppcGuestFn **)calloc(l1_pages, sizeof(VppcGuestFn *));
+    tbl->l1 = (VppcGuestFn **)malloc((size_t)l1_pages * sizeof(VppcGuestFn *));
     if (!tbl->l1) {
         return VPPC_ERR_NO_MEM;
+    }
+    for (uint32_t i = 0; i < l1_pages; ++i) {
+        tbl->l1[i] = s_empty_l2;
     }
     tbl->base_addr = base_addr;
     tbl->size_bytes = aligned_size;
@@ -32,7 +39,9 @@ void vppc_dispatch_shutdown(VppcDispatchTable *tbl) {
     if (!tbl) return;
     if (tbl->l1) {
         for (uint32_t i = 0; i < tbl->l1_pages; ++i) {
-            free(tbl->l1[i]);
+            if (tbl->l1[i] != NULL && tbl->l1[i] != s_empty_l2) {
+                free(tbl->l1[i]);
+            }
         }
         free(tbl->l1);
     }
@@ -48,7 +57,7 @@ VppcResult vppc_dispatch_set(VppcDispatchTable *tbl, uint32_t guest_addr, VppcGu
     uint32_t page = rel >> VPPC_DISPATCH_PAGE_SHIFT;
     uint32_t slot = (rel >> 2) & VPPC_DISPATCH_PAGE_MASK;
     VppcGuestFn *l2 = tbl->l1[page];
-    if (!l2) {
+    if (!l2 || l2 == s_empty_l2) {
         if (!fn) return VPPC_OK;
         l2 = (VppcGuestFn *)calloc(VPPC_DISPATCH_PAGE_SLOTS, sizeof(VppcGuestFn));
         if (!l2) return VPPC_ERR_NO_MEM;
@@ -92,7 +101,7 @@ void vppc_dispatch_clear_range(VppcDispatchTable *tbl, uint32_t start_addr, uint
         uint64_t page_end = ((uint64_t)page + 1ull) << VPPC_DISPATCH_PAGE_SHIFT;
         uint64_t seg_end = (end < page_end) ? end : page_end;
         VppcGuestFn *l2 = tbl->l1[page];
-        if (l2) {
+        if (l2 && l2 != s_empty_l2) {
             uint32_t s0 = (uint32_t)((cur >> 2) & VPPC_DISPATCH_PAGE_MASK);
             uint32_t s1 = (uint32_t)(((seg_end - 1ull) >> 2) & VPPC_DISPATCH_PAGE_MASK);
             for (uint32_t s = s0; s <= s1; ++s) {
@@ -108,7 +117,7 @@ void vppc_dispatch_clear_range(VppcDispatchTable *tbl, uint32_t start_addr, uint
             }
             if (!any) {
                 free(l2);
-                tbl->l1[page] = NULL;
+                tbl->l1[page] = s_empty_l2;
                 if (tbl->active_pages > 0u) tbl->active_pages--;
             }
         }
@@ -119,4 +128,18 @@ void vppc_dispatch_clear_range(VppcDispatchTable *tbl, uint32_t start_addr, uint
 void vppc_icache_reset(VppcCallCache *cache) {
     if (!cache) return;
     memset(cache, 0, sizeof(*cache));
+}
+
+VppcGuestFn vppc_dispatch_lookup_cached_miss(
+    const VppcDispatchTable *VPPC_RESTRICT tbl,
+    VppcCallCache *VPPC_RESTRICT cache,
+    uint32_t guest_addr
+) {
+    VppcGuestFn fn = vppc_dispatch_lookup(tbl, guest_addr);
+    if (VPPC_LIKELY(fn != NULL)) {
+        uint32_t idx = ((guest_addr >> 2) ^ (guest_addr >> 10)) & VPPC_ICACHE_MASK;
+        cache->slots[idx].guest_addr = guest_addr;
+        cache->slots[idx].fn = fn;
+    }
+    return fn;
 }
