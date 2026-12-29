@@ -28,7 +28,7 @@ endfunction()
 
 # Apply Cortex-A9 32 KiB L1 I-cache friendly flags to large lifted PowerPC targets.
 # MODE:
-#   COLD_THUMB -> -Os -mthumb -fno-unwind-tables (shrinks 15-40 MiB lifted .text ~30%)
+#   COLD_THUMB -> -Os -mthumb -fno-unwind-tables -fno-exceptions (shrinks 15-40 MiB lifted .text ~30%)
 #   HOT_ARM    -> -O3 -marm -fno-math-errno -fno-trapping-math (peak throughput)
 function(vitappc_configure_lifted_target TARGET_NAME MODE)
     if(NOT VITA)
@@ -44,6 +44,7 @@ function(vitappc_configure_lifted_target TARGET_NAME MODE)
         -fdata-sections
         -fno-unwind-tables
         -fno-asynchronous-unwind-tables
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
     )
 
     if(MODE STREQUAL "COLD_THUMB")

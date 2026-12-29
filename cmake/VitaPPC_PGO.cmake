@@ -12,7 +12,7 @@
 set(_VITAPPC_PGO_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(vitappc_enable_pgo MAIN_TARGET)
-    cmake_parse_arguments(VPGO "PROFILE_VALUES" "MODE;PROFILE_DIR;EXCLUDE_REGEX" "TARGETS" ${ARGN})
+    cmake_parse_arguments(VPGO "PROFILE_VALUES;NO_EXCEPTIONS" "MODE;PROFILE_DIR;EXCLUDE_REGEX" "TARGETS" ${ARGN})
 
     if(NOT VPGO_MODE)
         if(DEFINED VITAPPC_PGO)
@@ -67,6 +67,9 @@ function(vitappc_enable_pgo MAIN_TARGET)
             -Wno-error=missing-profile
             -Wno-error=coverage-mismatch
         )
+        if(VPGO_NO_EXCEPTIONS)
+            list(APPEND _flags $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+        endif()
     else()
         message(FATAL_ERROR "VitaPPC PGO mode must be OFF, GENERATE, or USE (got '${VPGO_MODE}')")
     endif()
